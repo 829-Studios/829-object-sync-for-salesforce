@@ -2,12 +2,13 @@
 /**
  * Plugin Name: Object Sync for Salesforce
  * Description: Object Sync for Salesforce maps and syncs data between Salesforce objects and WordPress objects.
- * Version: 2.2.14
+ * Version: 2.3.0
  * Author: MinnPost
  * Author URI: https://code.minnpost.com
  * License: GPL2+
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: object-sync-for-salesforce
+ * Update URI: https://github.com/829-Studios/829-object-sync-for-salesforce
  *
  * @package Object_Sync_Salesforce
  */
@@ -35,7 +36,7 @@ define( 'OBJECT_SYNC_SF_FILE', __FILE__ );
  * @since 2.0.0
  * @var string
  */
-define( 'OBJECT_SYNC_SF_VERSION', '2.2.14' );
+define( 'OBJECT_SYNC_SF_VERSION', '2.3.0' );
 
 /**
  * The default Salesforce API version, unless it has been overridden by pre-existing option or by developers
@@ -47,6 +48,10 @@ define( 'OBJECT_SYNC_SF_DEFAULT_API_VERSION', '55.0' );
 
 // Load the autoloader.
 require_once 'lib/autoloader.php';
+
+// Updates come from 829 Studios' GitHub releases; the Update URI header keeps WordPress.org from offering its own builds.
+require_once __DIR__ . '/vendor/yahnis-elsts/plugin-update-checker/plugin-update-checker.php';
+Object_Sync_Sf_Updates::init( __FILE__ );
 
 /**
  * Retrieve the instance of the main plugin class

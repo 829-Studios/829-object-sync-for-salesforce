@@ -2,18 +2,22 @@
   "name": "object-sync-for-salesforce",
   "title": "Object Sync for Salesforce",
   "description": "Object Sync for Salesforce is a WordPress plugin that maps and syncs data between Salesforce objects and WordPress objects.",
-  "version": "2.2.14",
+  "version": "2.3.0",
   "main": "Gulpfile.js",
+  "scripts": {
+    "set-version": "node npm-scripts/set-version.js",
+    "zip": "node npm-scripts/plugin-zip.js"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MinnPost/object-sync-for-salesforce.git"
+    "url": "git+https://github.com/829-Studios/829-object-sync-for-salesforce.git"
   },
   "author": "MinnPost",
   "license": "GPL-2.0",
   "bugs": {
-    "url": "https://github.com/MinnPost/object-sync-for-salesforce/issues"
+    "url": "https://github.com/829-Studios/829-object-sync-for-salesforce/issues"
   },
-  "homepage": "https://github.com/MinnPost/object-sync-for-salesforce#readme",
+  "homepage": "https://github.com/829-Studios/829-object-sync-for-salesforce#readme",
   "devDependencies": {
     "@babel/core": "^7.28.5",
     "@babel/preset-env": "^7.28.5",
@@ -50,5 +54,17 @@
     "> 1%",
     "maintained node versions",
     "not dead"
+  ],
+  "files": [
+    "object-sync-for-salesforce.php",
+    "readme.txt",
+    "license.txt",
+    "changelog.md",
+    "assets",
+    "classes",
+    "languages",
+    "lib",
+    "templates",
+    "vendor"
   ]
 }

@@ -6,6 +6,65 @@
 Object Sync for Salesforce is a WordPress plugin that maps and syncs data between Salesforce objects and WordPress content types. It originated as a WordPress fork of the [Drupal Salesforce Suite](https://github.com/thinkshout/salesforce) (version 7.x-3.x-dev), though it has evolved since then.
 <!-- /only:github -->
 
+<!-- only:github/ -->
+## 829 Studios maintained copy
+
+This is 829 Studios' maintained copy of [MinnPost/object-sync-for-salesforce](https://github.com/MinnPost/object-sync-for-salesforce), which is no longer actively maintained. Versions from 2.3.0 on are modified by 829 Studios; see [changelog.md](changelog.md) for what changed. The plugin remains licensed under the GPL, version 2 or later.
+
+The plugin keeps its original folder name (`object-sync-for-salesforce`), so it replaces the WordPress.org version in place. Its `Update URI` header stops WordPress.org from offering its own builds over ours.
+
+### Updates
+
+Sites update themselves from this repository's GitHub releases. No setup is needed.
+
+### Update channels
+
+Set per site in `wp-config.php`, or with the `object_sync_for_salesforce_update_channel` filter:
+
+| Channel | Site updates to |
+| --- | --- |
+| `stable` *(default)* | Normal releases only. **Use this on production.** |
+| `beta` | Newest pre-release, whichever branch it came from |
+| `branch:<slug>` | Pre-releases from one branch only |
+
+```php
+define( 'OBJECT_SYNC_SF_UPDATE_CHANNEL', 'beta' );
+```
+
+### Releases
+
+**Testing a branch on staging**
+
+1. **Actions → Publish pre-release → Run workflow**, pick your branch.
+2. Add the `define()` from the release notes to the staging site's `wp-config.php`.
+3. **Dashboard → Updates → Check again**, then update as normal.
+
+The pre-release is built from your branch, published as `<version>-beta.<run>.<branch-slug>`, and deleted automatically when the branch merges or is deleted. After a fix, re-run the workflow; sites on that channel get the new build without a version bump.
+
+> If `package.json` isn't above the latest release, the build uses the next patch version (`2.3.1-beta.…` after `2.3.0`).
+
+**Release cycle**
+
+`master` is the next version in progress. Merging to it ships nothing; sites only update when a release is published.
+
+1. **Start the cycle** with a PR that bumps `master` right after the previous release. Never edit versions by hand; a mismatch makes sites see a permanent pending update.
+   ```bash
+   npm run set-version 2.4.0    # updates the plugin header, OBJECT_SYNC_SF_VERSION, readme Stable tags and package.json
+   ```
+2. **Merge feature PRs into `master`.** Each adds its changelog entry and leaves the version alone.
+3. **Release:** set the changelog date, merge that, then tag `master` with the bare version (no `v`, unlike upstream's tags):
+   ```bash
+   gh release create 2.4.0 --target master --generate-notes
+   ```
+   Actions builds the zip and attaches it. Sites on `stable` pick it up within a day.
+
+**Hotfix while `master` has unreleased work:** branch from the last release tag, release `2.3.1` from that branch, then merge it into `master`, keeping `master`'s version.
+
+**When a branch merges:** move any site pinned to `branch:<slug>` back to `beta` or `stable`. Its pre-releases are deleted on merge, and a site left pinned silently stops seeing updates.
+
+**Moving a site onto this copy:** upload the release zip once under **Plugins → Add New → Upload Plugin** and choose **Replace current with uploaded**. Settings and data are kept. After that it updates itself.
+<!-- /only:github -->
+
 <!-- only:wp>
 === Object Sync for Salesforce ===
 Contributors: minnpost, inn_nerds, jonathanstegall, benlk, rclations, harmoney
@@ -14,7 +73,7 @@ Tags: salesforce, sync, crm
 Requires at least: 6.8
 Tested up to: 7.0
 Requires PHP: 7.2
-Stable tag: 2.2.14
+Stable tag: 2.3.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 

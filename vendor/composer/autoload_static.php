@@ -7,6 +7,7 @@ namespace Composer\Autoload;
 class ComposerStaticInit349f5103cbe1b0a436d5aa7044a26865
 {
     public static $files = array (
+        '9b77ddcfb14408a32f5aaf74e0a11694' => __DIR__ . '/..' . '/yahnis-elsts/plugin-update-checker/load-v5p1.php',
         '52ff0eda13f9332d23f053df62788b8e' => __DIR__ . '/..' . '/woocommerce/action-scheduler/action-scheduler.php',
     );
 
