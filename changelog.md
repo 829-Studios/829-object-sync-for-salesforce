@@ -1,6 +1,10 @@
 Changelog
 =========
 
+* 2.3.0 (unreleased)
+	* Plugin status: maintained by 829 Studios as a copy of the MinnPost plugin.
+	* Maintenance: Update from 829 Studios' GitHub releases instead of WordPress.org, with stable, beta and per-branch update channels. See README.md.
+
 * 2.2.14 (2026-08-17)
 	* Plugin status: Plugin status: as before, this plugin doesn't currently have official maintainers. I try to check in occasionally if anyone submits pull requests or major issues and merge/address them if I can do so rather quickly. Updates will be given within the plugin if/when that status changes.
 	* Bug fix: Fix unauthenticated SQL injection on the push REST endpoint. Thanks to GitHub user @paulsheldrake for the report and the fix.

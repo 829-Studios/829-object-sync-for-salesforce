@@ -1,0 +1,71 @@
+name: Create plugin zip file
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git commit/branch/tag"
+        required: false
+        type: string
+
+jobs:
+  plugin-zip:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+
+      - name: Set up Node.js from .nvmrc
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+
+      - name: Set up PHP & Composer
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: 8.2
+          tools: composer:v2
+
+      - name: Install Composer dependencies
+        run: composer install --no-dev --optimize-autoloader
+
+      # The zip script only uses Node built-ins, so there's no npm install.
+      - name: Build plugin zip
+        run: npm run zip
+
+      - name: Get zip file name
+        id: zip
+        run: echo "file=object-sync-for-salesforce-$(node -p "require('./package.json').version").zip" >> "$GITHUB_OUTPUT"
+
+      - name: Verify zip exists
+        run: test -f "./${{ steps.zip.outputs.file }}"
+
+      # A tag that doesn't match the plugin header gets offered as an update forever.
+      - name: Verify release tag matches plugin version
+        if: github.event_name == 'release'
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if [ "${{ github.ref_name }}" != "$VERSION" ]; then
+            echo "::error::Release tag ${{ github.ref_name }} doesn't match plugin version ${VERSION}. Run npm run set-version first."
+            exit 1
+          fi
+
+      - name: Upload ZIP as artifact (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: object-sync-for-salesforce-zip
+          path: ./${{ steps.zip.outputs.file }}
+          retention-days: 5
+
+      - name: Attach ZIP to existing release
+        if: github.event_name == 'release'
+        run: gh release upload ${{ github.ref_name }} "./${{ steps.zip.outputs.file }}" --clobber
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
