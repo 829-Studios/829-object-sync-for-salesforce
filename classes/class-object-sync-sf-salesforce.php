@@ -728,9 +728,47 @@ class Object_Sync_Sf_Salesforce {
 	 * This is a scheduleable class and so we could add a method from this class to run every 24 hours, but it's unclear to me that we need it. salesforce seems to refresh itself as it needs to.
 	 * but it could be a performance boost to do it at scheduleable intervals instead.
 	 *
+	 * Salesforce can rotate refresh tokens: each refresh then returns a new refresh token and
+	 * invalidates the old one. Only one request may refresh at a time, so a lock keeps
+	 * concurrent requests (Action Scheduler jobs, front end calls) from refreshing with a
+	 * token another request has just used.
+	 *
 	 * @throws Object_Sync_Sf_Exception The plugin's exception class.
 	 */
 	protected function refresh_token() {
+		// The access token this request has, which is missing or has expired.
+		$stale_access_token = $this->get_access_token();
+
+		if ( ! $this->acquire_refresh_lock() ) {
+			// Another request is refreshing. Wait for it and use its access token.
+			if ( $this->wait_for_refresh( $stale_access_token ) ) {
+				return;
+			}
+			if ( ! $this->acquire_refresh_lock() ) {
+				throw new Object_Sync_Sf_Exception( esc_html__( 'Another request is refreshing the Salesforce access token. Try again shortly.', 'object-sync-for-salesforce' ) );
+			}
+		}
+
+		try {
+			// Another request may have refreshed between our read and taking the lock.
+			$this->flush_token_cache();
+			$current_access_token = $this->get_access_token();
+			if ( ! empty( $current_access_token ) && $current_access_token !== $stale_access_token ) {
+				return;
+			}
+			$this->request_refreshed_token();
+		} finally {
+			$this->release_refresh_lock();
+		}
+	}
+
+	/**
+	 * Ask Salesforce for a new access token with the stored refresh token.
+	 * If Salesforce rotates the refresh token, store the new one.
+	 *
+	 * @throws Object_Sync_Sf_Exception The plugin's exception class.
+	 */
+	protected function request_refreshed_token() {
 		$refresh_token = $this->get_refresh_token();
 		if ( empty( $refresh_token ) ) {
 			throw new Object_Sync_Sf_Exception( esc_html__( 'There is no refresh token.', 'object-sync-for-salesforce' ) );
@@ -770,9 +808,92 @@ class Object_Sync_Sf_Salesforce {
 			throw new Object_Sync_Sf_Exception( $data['error_description'], $data['error'] );
 		}
 
+		// With refresh token rotation, the old refresh token no longer works. Store the new one first.
+		if ( ! empty( $data['refresh_token'] ) ) {
+			$this->set_refresh_token( $data['refresh_token'] );
+		}
 		$this->set_access_token( $data['access_token'] );
 		$this->set_identity( $data['id'] );
 		$this->set_instance_url( $data['instance_url'] );
+	}
+
+	/**
+	 * Take the refresh lock. add_option() inserts a row with a unique name, so only one request gets it.
+	 * A lock older than the timeout is treated as left behind by a request that died, and removed.
+	 *
+	 * @return bool Whether this request now holds the lock.
+	 */
+	protected function acquire_refresh_lock() {
+		$lock_name = $this->option_prefix . 'refresh_token_lock';
+		if ( add_option( $lock_name, time(), '', false ) ) {
+			return true;
+		}
+
+		wp_cache_delete( $lock_name, 'options' );
+		$locked_at = (int) get_option( $lock_name, 0 );
+		if ( $locked_at && ( time() - $locked_at ) < $this->refresh_lock_timeout() ) {
+			return false;
+		}
+
+		delete_option( $lock_name );
+		return add_option( $lock_name, time(), '', false );
+	}
+
+	/**
+	 * Release the refresh lock.
+	 */
+	protected function release_refresh_lock() {
+		delete_option( $this->option_prefix . 'refresh_token_lock' );
+	}
+
+	/**
+	 * How long a refresh lock is honored, in seconds.
+	 *
+	 * @return int
+	 */
+	protected function refresh_lock_timeout() {
+		/**
+		 * Filters how long, in seconds, a refresh token lock is honored before it is treated as stale.
+		 *
+		 * @param int $timeout Seconds. Default 30.
+		 */
+		return (int) apply_filters( $this->option_prefix . 'refresh_token_lock_timeout', 30 );
+	}
+
+	/**
+	 * Wait for another request to finish refreshing the access token.
+	 *
+	 * @param string $stale_access_token The access token this request had before the refresh.
+	 * @return bool True once a new access token is stored; false if the lock is released or the wait ends without one.
+	 */
+	protected function wait_for_refresh( $stale_access_token ) {
+		$lock_name = $this->option_prefix . 'refresh_token_lock';
+		$deadline  = microtime( true ) + 10;
+		while ( microtime( true ) < $deadline ) {
+			usleep( 250000 );
+			$this->flush_token_cache();
+			$access_token = $this->get_access_token();
+			if ( ! empty( $access_token ) && $access_token !== $stale_access_token ) {
+				return true;
+			}
+			wp_cache_delete( $lock_name, 'options' );
+			if ( false === get_option( $lock_name, false ) ) {
+				// The other request finished without a new token, most likely an error. Let this one try.
+				return false;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Drop cached token options, so the next read comes from the database and sees
+	 * tokens another request has just stored.
+	 */
+	protected function flush_token_cache() {
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+		wp_cache_delete( $this->option_prefix . 'access_token', 'options' );
+		wp_cache_delete( $this->option_prefix . 'refresh_token', 'options' );
 	}
 
 	/**
@@ -807,26 +928,93 @@ class Object_Sync_Sf_Salesforce {
 
 	/**
 	 * OAuth step 1: Redirect to Salesforce and request and authorization code.
+	 *
+	 * Sends a state value, checked when Salesforce redirects back, and a PKCE code challenge.
+	 * The matching code verifier is kept in a transient named after the state, so several
+	 * authorization links can be open at once. Salesforce accepts PKCE whether or not the
+	 * connected app requires it.
+	 *
+	 * @return string The authorization URL.
 	 */
 	public function get_authorization_code() {
-		$url = add_query_arg(
-			array(
-				'response_type' => 'code',
-				'client_id'     => $this->consumer_key,
-				'redirect_uri'  => $this->callback_url,
-			),
-			$this->login_url . $this->authorize_path
+		$state         = wp_generate_password( 32, false );
+		$code_verifier = $this->base64url_encode( random_bytes( 64 ) );
+		set_transient( $this->oauth_state_transient( $state ), $code_verifier, 15 * MINUTE_IN_SECONDS );
+
+		$args = array(
+			'response_type' => 'code',
+			'client_id'     => $this->consumer_key,
+			'redirect_uri'  => $this->callback_url,
+			'state'         => $state,
 		);
-		return $url;
+
+		if ( $this->use_pkce() ) {
+			$args['code_challenge']        = $this->base64url_encode( hash( 'sha256', $code_verifier, true ) );
+			$args['code_challenge_method'] = 'S256';
+		}
+
+		return add_query_arg( array_map( 'rawurlencode', $args ), $this->login_url . $this->authorize_path );
+	}
+
+	/**
+	 * Whether to send PKCE parameters in the authorization flow.
+	 *
+	 * @return bool
+	 */
+	protected function use_pkce() {
+		/**
+		 * Filters whether the authorization flow uses PKCE.
+		 *
+		 * @param bool $use_pkce Default true.
+		 */
+		return (bool) apply_filters( $this->option_prefix . 'oauth_use_pkce', true );
+	}
+
+	/**
+	 * Name of the transient that holds the PKCE code verifier for an OAuth state value.
+	 *
+	 * @param string $state OAuth state value.
+	 * @return string
+	 */
+	protected function oauth_state_transient( $state ) {
+		return $this->option_prefix . 'oauth_' . md5( $state );
+	}
+
+	/**
+	 * Check the state Salesforce sent back and return the PKCE code verifier stored for it.
+	 * Each state value works once.
+	 *
+	 * @param string $state OAuth state value from the callback.
+	 * @return string|false The code verifier, or false if the state is unknown or expired.
+	 */
+	public function verify_oauth_state( $state ) {
+		if ( empty( $state ) ) {
+			return false;
+		}
+		$transient     = $this->oauth_state_transient( $state );
+		$code_verifier = get_transient( $transient );
+		delete_transient( $transient );
+		return is_string( $code_verifier ) && '' !== $code_verifier ? $code_verifier : false;
+	}
+
+	/**
+	 * Base64url encoding without padding (RFC 7636).
+	 *
+	 * @param string $data Raw bytes.
+	 * @return string
+	 */
+	protected function base64url_encode( $data ) {
+		return rtrim( strtr( base64_encode( $data ), '+/', '-_' ), '=' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
 	}
 
 	/**
 	 * OAuth step 2: Exchange an authorization code for an access token.
 	 *
-	 * @param string $code Code from Salesforce.
+	 * @param string $code          Code from Salesforce.
+	 * @param string $code_verifier PKCE code verifier from verify_oauth_state(). Optional.
 	 * @throws Object_Sync_Sf_Exception The plugin's exception class.
 	 */
-	public function request_token( $code ) {
+	public function request_token( $code, $code_verifier = '' ) {
 		$data = array(
 			'code'          => $code,
 			'grant_type'    => 'authorization_code',
@@ -834,6 +1022,9 @@ class Object_Sync_Sf_Salesforce {
 			'client_secret' => $this->consumer_secret,
 			'redirect_uri'  => $this->callback_url,
 		);
+		if ( $this->use_pkce() && ! empty( $code_verifier ) ) {
+			$data['code_verifier'] = $code_verifier;
+		}
 
 		$url      = $this->login_url . $this->token_path;
 		$headers  = array(

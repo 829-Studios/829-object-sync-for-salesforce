@@ -582,9 +582,15 @@ class Object_Sync_Sf_Admin {
 			switch ( $tab ) {
 				case 'authorize':
 					if ( isset( $get_data['code'] ) ) {
+						// The state must match one we sent, which also gives us the PKCE code verifier.
+						$state         = isset( $get_data['state'] ) ? sanitize_text_field( wp_unslash( $get_data['state'] ) ) : '';
+						$code_verifier = $this->salesforce['sfapi']->verify_oauth_state( $state );
+						if ( false === $code_verifier ) {
+							throw new Object_Sync_Sf_Exception( esc_html__( 'The Salesforce authorization request is invalid or has expired. Use the Connect to Salesforce button to try again.', 'object-sync-for-salesforce' ) );
+						}
 						// this string is an oauth token.
 						$data          = esc_html( wp_unslash( $get_data['code'] ) );
-						$is_authorized = $this->salesforce['sfapi']->request_token( $data );
+						$is_authorized = $this->salesforce['sfapi']->request_token( $data, $code_verifier );
 						?>
 						<script>window.location = '<?php echo esc_url_raw( $callback_url ); ?>'</script>
 						<?php
