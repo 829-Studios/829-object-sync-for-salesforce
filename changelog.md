@@ -4,7 +4,7 @@ Changelog
 * 2.3.0 (unreleased)
 	* Plugin status: maintained by 829 Studios as a copy of the MinnPost plugin.
 	* Maintenance: Update from 829 Studios' GitHub releases instead of WordPress.org, with stable, beta and per-branch update channels. See README.md.
-	* Security: Support Salesforce refresh token rotation. When Salesforce returns a new refresh token, the plugin stores it, and a lock stops concurrent requests from refreshing with a token that was just used.
+	* Security: Support Salesforce refresh token rotation. When Salesforce returns a new refresh token, the plugin stores it, and a lock stops concurrent requests from refreshing with a token that was just used. The lock is an atomic `INSERT IGNORE` (like `WP_Upgrader::create_lock()`), and a request only releases or takes over the exact lock value it holds or read. OAuth token requests time out after 20 seconds.
 	* Security: Use PKCE (S256) and a `state` value in the "Connect to Salesforce" flow. The callback is rejected if the state is unknown or expired. Developers can turn PKCE off with the `object_sync_for_salesforce_oauth_use_pkce` filter.
 
 * 2.2.14 (2026-08-17)

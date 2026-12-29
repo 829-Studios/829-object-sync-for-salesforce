@@ -161,6 +161,20 @@ class Object_Sync_Sf_Salesforce {
 	public $response;
 
 	/**
+	 * Value this request stored in the refresh lock while it holds it ("timestamp:owner").
+	 *
+	 * @var string
+	 */
+	protected $refresh_lock_value = '';
+
+	/**
+	 * Timeout, in seconds, for OAuth token requests. Kept below the refresh lock timeout.
+	 *
+	 * @var int
+	 */
+	const TOKEN_REQUEST_TIMEOUT = 20;
+
+	/**
 	 * Constructor for Salesforce class
 	 */
 	public function __construct() {
@@ -514,6 +528,10 @@ class Object_Sync_Sf_Salesforce {
 		curl_setopt( $curl, CURLOPT_URL, $url );
 		curl_setopt( $curl, CURLOPT_RETURNTRANSFER, true );
 		curl_setopt( $curl, CURLOPT_FOLLOWLOCATION, true );
+		if ( ! empty( $options['timeout'] ) ) {
+			curl_setopt( $curl, CURLOPT_CONNECTTIMEOUT, min( 10, (int) $options['timeout'] ) );
+			curl_setopt( $curl, CURLOPT_TIMEOUT, (int) $options['timeout'] );
+		}
 		if ( false !== $headers ) {
 			curl_setopt( $curl, CURLOPT_HTTPHEADER, $headers );
 		} else {
@@ -560,7 +578,12 @@ class Object_Sync_Sf_Salesforce {
 			return $result;
 		}
 
-		if ( ( ord( $json_response[0] ) == 0x1f ) && ( ord( $json_response[1] ) == 0x8b ) ) {
+		if ( ! is_string( $json_response ) ) {
+			// The request failed, for example on a timeout. curl_error() is logged below.
+			$json_response = '';
+		}
+
+		if ( strlen( $json_response ) > 1 && ( ord( $json_response[0] ) == 0x1f ) && ( ord( $json_response[1] ) == 0x8b ) ) {
 			// skip header and ungzip the data.
 			$json_response = gzinflate( substr( $json_response, 10 ) );
 		}
@@ -789,7 +812,7 @@ class Object_Sync_Sf_Salesforce {
 			'Authorization'   => 'Authorization: OAuth ' . $this->get_access_token(),
 		);
 		$headers  = false;
-		$response = $this->http_request( $url, $data, $headers, 'POST' );
+		$response = $this->http_request( $url, $data, $headers, 'POST', array( 'timeout' => self::TOKEN_REQUEST_TIMEOUT ) );
 
 		if ( 200 !== $response['code'] ) {
 			throw new Object_Sync_Sf_Exception(
@@ -818,32 +841,114 @@ class Object_Sync_Sf_Salesforce {
 	}
 
 	/**
-	 * Take the refresh lock. add_option() inserts a row with a unique name, so only one request gets it.
-	 * A lock older than the timeout is treated as left behind by a request that died, and removed.
+	 * Name of the option row used as the refresh lock.
+	 *
+	 * @return string
+	 */
+	protected function refresh_lock_name() {
+		return $this->option_prefix . 'refresh_token_lock';
+	}
+
+	/**
+	 * Take the refresh lock.
+	 *
+	 * add_option() can't be used: it runs INSERT ... ON DUPLICATE KEY UPDATE, which also succeeds
+	 * when the row exists. Like WP_Upgrader::create_lock(), this runs INSERT IGNORE and holds the
+	 * lock only if it inserted the row. The value is "timestamp:owner", so a request can only take
+	 * over or release the exact lock it read or created.
+	 *
+	 * A lock older than the timeout is treated as left behind by a request that died. It is taken
+	 * over with a conditional UPDATE, so only one request can win it.
 	 *
 	 * @return bool Whether this request now holds the lock.
 	 */
 	protected function acquire_refresh_lock() {
-		$lock_name = $this->option_prefix . 'refresh_token_lock';
-		if ( add_option( $lock_name, time(), '', false ) ) {
-			return true;
+		global $wpdb;
+
+		$lock_name = $this->refresh_lock_name();
+		$value     = time() . ':' . wp_generate_password( 20, false );
+
+		$inserted = $wpdb->query(
+			$wpdb->prepare(
+				"INSERT IGNORE INTO `$wpdb->options` ( `option_name`, `option_value`, `autoload` ) VALUES ( %s, %s, 'off' ) /* LOCK */",
+				$lock_name,
+				$value
+			)
+		);
+		if ( 1 === $inserted ) {
+			return $this->hold_refresh_lock( $value );
 		}
 
-		wp_cache_delete( $lock_name, 'options' );
-		$locked_at = (int) get_option( $lock_name, 0 );
-		if ( $locked_at && ( time() - $locked_at ) < $this->refresh_lock_timeout() ) {
+		$current = $this->read_refresh_lock();
+		if ( null === $current ) {
+			// Released between the insert and the read. The caller waits and tries again.
+			return false;
+		}
+		if ( ( time() - (int) $current ) < $this->refresh_lock_timeout() ) {
 			return false;
 		}
 
-		delete_option( $lock_name );
-		return add_option( $lock_name, time(), '', false );
+		// Stale lock: take it over only if it still holds the value we read.
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE `$wpdb->options` SET `option_value` = %s WHERE `option_name` = %s AND `option_value` = %s",
+				$value,
+				$lock_name,
+				$current
+			)
+		);
+		if ( 1 === $updated ) {
+			return $this->hold_refresh_lock( $value );
+		}
+		return false;
 	}
 
 	/**
-	 * Release the refresh lock.
+	 * Record that this request holds the lock.
+	 *
+	 * @param string $value The value stored in the lock row.
+	 * @return bool Always true.
+	 */
+	protected function hold_refresh_lock( $value ) {
+		$this->refresh_lock_value = $value;
+		wp_cache_delete( $this->refresh_lock_name(), 'options' );
+		return true;
+	}
+
+	/**
+	 * Read the lock straight from the database, skipping the object cache.
+	 *
+	 * @return string|null The lock value, or null when there is no lock.
+	 */
+	protected function read_refresh_lock() {
+		global $wpdb;
+		return $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT `option_value` FROM `$wpdb->options` WHERE `option_name` = %s LIMIT 1",
+				$this->refresh_lock_name()
+			)
+		);
+	}
+
+	/**
+	 * Release the refresh lock, only if this request still holds it. A request that ran past
+	 * the timeout must not delete a lock another request has since taken over.
 	 */
 	protected function release_refresh_lock() {
-		delete_option( $this->option_prefix . 'refresh_token_lock' );
+		global $wpdb;
+
+		if ( '' === $this->refresh_lock_value ) {
+			return;
+		}
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM `$wpdb->options` WHERE `option_name` = %s AND `option_value` = %s",
+				$this->refresh_lock_name(),
+				$this->refresh_lock_value
+			)
+		);
+		$this->refresh_lock_value = '';
+		wp_cache_delete( $this->refresh_lock_name(), 'options' );
 	}
 
 	/**
@@ -867,8 +972,7 @@ class Object_Sync_Sf_Salesforce {
 	 * @return bool True once a new access token is stored; false if the lock is released or the wait ends without one.
 	 */
 	protected function wait_for_refresh( $stale_access_token ) {
-		$lock_name = $this->option_prefix . 'refresh_token_lock';
-		$deadline  = microtime( true ) + 10;
+		$deadline = microtime( true ) + 10;
 		while ( microtime( true ) < $deadline ) {
 			usleep( 250000 );
 			$this->flush_token_cache();
@@ -876,8 +980,7 @@ class Object_Sync_Sf_Salesforce {
 			if ( ! empty( $access_token ) && $access_token !== $stale_access_token ) {
 				return true;
 			}
-			wp_cache_delete( $lock_name, 'options' );
-			if ( false === get_option( $lock_name, false ) ) {
+			if ( null === $this->read_refresh_lock() ) {
 				// The other request finished without a new token, most likely an error. Let this one try.
 				return false;
 			}
@@ -1032,7 +1135,7 @@ class Object_Sync_Sf_Salesforce {
 			// 'Content-Type'  => 'application/x-www-form-urlencoded', todo: remove this if it's not needed.
 			'Accept-Encoding' => 'Accept-Encoding: gzip, deflate',
 		);
-		$response = $this->http_request( $url, $data, $headers, 'POST' );
+		$response = $this->http_request( $url, $data, $headers, 'POST', array( 'timeout' => self::TOKEN_REQUEST_TIMEOUT ) );
 
 		$data = $response['data'];
 
